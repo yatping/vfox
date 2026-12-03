@@ -1,0 +1,43 @@
+# Fork-only: runs the #868 tests on Windows. Not part of the PR.
+name: fork 868 windows check
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Who runs the tests
+        run: whoami /groups | findstr /i "S-1-5-32-544 Mandatory"
+      - name: config tests (new ones verbose)
+        run: go test ./internal/config -count=1 -v -run "AccessList|Inheritance|Owner|TemporaryFile|NothingToCopy"
+      - name: config package
+        run: go test ./internal/config -count=1
+      - name: all packages
+        run: go test ./... -count=1
+      - name: new tests under Git Bash (expected to skip)
+        shell: bash
+        run: |
+          /c/Windows/System32/whoami.exe //priv | grep -iE "Backup|Restore" || true
+          go test ./internal/config -count=1 -v -run "TemporaryFile|NothingToCopy"
+      - name: mutation - without the delete through the handle the new tests must fail
+        shell: pwsh
+        run: |
+          (Get-Content internal/config/file_dacl_windows.go) -replace '_ = deleteThroughHandle\(tmp\)', '_ = error(nil)' | Set-Content internal/config/file_dacl_windows.go
+          Select-String -Path internal/config/file_dacl_windows.go -Pattern '_ = error\(nil\)'
+          go test ./internal/config -count=1 -v -run "TemporaryFile" 2>&1 | Tee-Object mut.log
+          $failed = $LASTEXITCODE -ne 0
+          git checkout -- internal/config/file_dacl_windows.go
+          if (-not $failed) { Write-Error "tests passed without the delete"; exit 1 }
+          exit 0
+      - name: mutation - opening for WRITE_DAC even with nothing to copy must fail the new test
+        shell: pwsh
+        run: |
+          (Get-Content internal/config/file_dacl_windows.go) -replace 'if have.String\(\) == want.String\(\) \{', 'if have.String() == want.String() && false {' | Set-Content internal/config/file_dacl_windows.go
+          Select-String -Path internal/config/file_dacl_windows.go -Pattern '&& false \{'
+          go test ./internal/config -count=1 -v -run "NothingToCopy" 2>&1 | Tee-Object mut2.log
+          if ($LASTEXITCODE -eq 0) { Write-Error "the test passed while asking for WRITE_DAC"; exit 1 }
+          exit 0
+
